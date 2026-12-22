@@ -61,8 +61,9 @@ SCENARIOS = {
         "opening": "일주일 신었는데 밑창이 벌어졌어요. 영수증이요? 그런 거 없고, 그냥 환불해 주세요.",
     },
 }
-# (시작 분노, 뜬금없는 요구가 튀어나올 확률)
-LEVELS = {"순한 맛": (45, 0.3), "보통 맛": (60, 0.55), "매운 맛": (75, 0.8)}
+# (시작 분노, 한 통화에서 뜬금없는 요구가 나오는 최대 횟수)
+LEVELS = {"순한 맛": (45, 1), "보통 맛": (60, 1), "매운 맛": (75, 2)}
+DEMAND_CHANCE = 0.3  # 횟수가 남았을 때, 한 번 응대할 때마다 튀어나올 확률
 COMMON_DEMANDS = ["지금 당장 무릎 꿇는 소리를 들려 달라", "삼행시로 사과하라", "내 MBTI를 맞히면 용서해 주겠다",
                   "우리 조카 수학 숙제를 대신 해 달라", "상담원 말고 대통령을 바꿔 달라", "사과의 뜻으로 애교를 보여 달라",
                   "내 주식 손실도 같이 책임지라", "내일 아침 7시에 모닝콜을 해 달라"]
@@ -103,7 +104,7 @@ def transcript():
 
 def customer_turn(scene, anger, demand):
     curve = (f"- 이번 reply 에는 다음의 뜬금없는 요구를 반드시 끼워 넣어 당당하게 요구한다: '{demand}'. "
-             "demand 에는 그 요구를 15자 안팎으로 요약한다." if demand else "- demand 는 빈 문자열.")
+             "demand 에는 그 요구를 15자 안팎으로 요약한다." if demand else "- 이번에는 새로운 황당한 요구를 꺼내지 말고 원래 문제에 대해서만 따진다. demand 는 빈 문자열.")
     instructions = f"""너는 고객응대 훈련 게임에서 화난 손님 '{scene['who']}'을 연기한다. 상대는 {scene['role']}이다.
 상황: {scene['story']}
 현재 분노: {anger} (0~100)
@@ -178,10 +179,10 @@ def text_to_speech(text, voice, anger, emotion="angry"):
 
 
 def start(title, level):
-    scene, (anger, chance) = SCENARIOS[title], LEVELS[level]
+    scene, (anger, limit) = SCENARIOS[title], LEVELS[level]
     demands = scene["demands"] + COMMON_DEMANDS
     st.session_state.update(
-        title=title, anger=anger, chance=chance, turns=0, result=None, report=None,
+        title=title, anger=anger, demands_left=limit, turns=0, result=None, report=None,
         demands=random.sample(demands, len(demands)),
         log=[{"who": "customer", "text": scene["opening"],
               "audio": text_to_speech(scene["opening"], scene["voice"], anger)}])
@@ -191,7 +192,8 @@ def answer(text):
     state = st.session_state
     scene = SCENARIOS[state.title]
     state.log.append({"who": "me", "text": text})
-    demand = state.demands[0] if state.demands and random.random() < state.chance else ""
+    just_asked = bool(state.log[-2].get("demand"))  # 연달아 요구하지 않는다
+    demand = (state.demands[0] if state.demands_left and not just_asked and random.random() < DEMAND_CHANCE else "")
     try:
         with st.spinner(f"{scene['who']}이 숨을 고르는 중..."):
             turn = customer_turn(scene, state.anger, demand)
@@ -201,6 +203,7 @@ def answer(text):
         return
     if demand:
         state.demands.pop(0)
+        state.demands_left -= 1
     state.anger = max(0, min(100, state.anger + turn["change"]))
     state.turns += 1
     state.log.append({"who": "customer", "text": turn["reply"], "change": turn["change"],
