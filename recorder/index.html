@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><style>
+body{margin:0;font-family:system-ui,sans-serif;background:transparent;text-align:center;user-select:none}
+#wrap{position:relative;height:150px;display:flex;align-items:center;justify-content:center}
+#btn{position:relative;z-index:2;width:104px;height:104px;border-radius:50%;border:0;cursor:pointer;font-size:42px;color:#fff;
+  background:linear-gradient(145deg,#2fd07a,#129a52);box-shadow:0 8px 22px rgba(20,150,80,.45);transition:transform .15s}
+#btn:hover{transform:scale(1.08) rotate(-6deg)} #btn:active{transform:scale(.94)}
+.ring{position:absolute;width:104px;height:104px;border-radius:50%;border:3px solid #2fd07a;animation:ring 1.8s ease-out infinite}
+.ring:nth-child(2){animation-delay:.6s}.ring:nth-child(3){animation-delay:1.2s}
+@keyframes ring{from{transform:scale(1);opacity:.8}to{transform:scale(1.55);opacity:0}}
+.on #btn{background:linear-gradient(145deg,#ff6b6b,#d11f3a);box-shadow:0 8px 26px rgba(220,30,60,.55)}
+.on .ring{border-color:#e5484d;animation-duration:1s}
+#bars{height:34px;display:flex;gap:4px;justify-content:center;align-items:center}
+#bars i{width:5px;height:5px;border-radius:3px;background:#c9c9d1;transition:height .08s}
+.on #bars i{background:#e5484d}
+#msg{font-weight:700;color:#8a8a94;font-size:15px}
+</style></head><body>
+<div id="root">
+  <div id="wrap"><span class="ring"></span><span class="ring"></span><span class="ring"></span><button id="btn">🎧</button></div>
+  <div id="bars"></div>
+  <div id="msg">헤드셋을 눌러 대꾸하기</div>
+</div>
+<script>
+const send = (type, data) => parent.postMessage({isStreamlitMessage: true, type, ...data}, "*");
+const $ = id => document.getElementById(id);
+for (let i = 0; i < 28; i++) $("bars").appendChild(document.createElement("i"));
+let ctx, stream, node, chunks = [], timer, started = 0, busy = false;
+
+function toWav(samples, rate) {
+  const view = new DataView(new ArrayBuffer(44 + samples.length * 2));
+  const text = (at, s) => [...s].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
+  text(0, "RIFF"); view.setUint32(4, 36 + samples.length * 2, true); text(8, "WAVEfmt ");
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true);
+  view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+  text(36, "data"); view.setUint32(40, samples.length * 2, true);
+  samples.forEach((s, i) => view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, s)) * 0x7fff, true));
+  const bytes = new Uint8Array(view.buffer);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+}
+
+async function start() {
+  stream = await navigator.mediaDevices.getUserMedia({audio: true});
+  ctx = new AudioContext({sampleRate: 16000});
+  const source = ctx.createMediaStreamSource(stream);
+  node = ctx.createScriptProcessor(4096, 1, 1);
+  chunks = [];
+  node.onaudioprocess = e => {
+    const data = e.inputBuffer.getChannelData(0);
+    chunks.push(new Float32Array(data));
+    const loud = Math.min(1, Math.sqrt(data.reduce((a, v) => a + v * v, 0) / data.length) * 8);
+    [...$("bars").children].forEach(b => b.style.height = 5 + loud * 28 * Math.random() + "px");
+  };
+  source.connect(node); node.connect(ctx.destination);
+  started = Date.now();
+  $("root").className = "on"; $("btn").textContent = "📨";
+  timer = setInterval(() => {
+    const sec = Math.floor((Date.now() - started) / 1000);
+    $("msg").textContent = `녹음 중 ${sec}초 · 다시 누르면 전달`;
+    if (sec >= 30) stop();
+  }, 200);
+}
+
+function stop() {
+  clearInterval(timer);
+  node.disconnect(); stream.getTracks().forEach(t => t.stop());
+  const samples = new Float32Array(chunks.reduce((n, c) => n + c.length, 0));
+  chunks.reduce((at, c) => (samples.set(c, at), at + c.length), 0);
+  const rate = ctx.sampleRate; ctx.close(); ctx = null;
+  $("root").className = ""; $("btn").textContent = "🎧";
+  [...$("bars").children].forEach(b => b.style.height = "5px");
+  $("msg").textContent = "손님에게 전달 중...";
+  send("streamlit:setComponentValue", {value: {id: String(Date.now()), wav: toWav(samples, rate)}, dataType: "json"});
+}
+
+$("btn").onclick = async () => {
+  if (busy) return;
+  busy = true;
+  try { if (ctx) stop(); else await start(); }
+  catch (e) { $("msg").textContent = "마이크를 쓸 수 없어요. 브라우저에서 마이크를 허용해 주세요."; }
+  busy = false;
+};
+send("streamlit:componentReady", {apiVersion: 1});
+send("streamlit:setFrameHeight", {height: 215});
+</script></body></html>
